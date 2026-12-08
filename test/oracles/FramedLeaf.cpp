@@ -7,6 +7,9 @@
 
 // The standalone target uses the public HardwareSerial test stub. The source
 // under test receives events from the same boundary as the real leaf driver.
+static_assert(MBUS_RTU_SLAVE_LEAF_PROFILE_API_VERSION == 1,
+              "This fixture exercises the version 1 framed leaf profile");
+
 namespace {
 using ModbusRTUSlaveLeaf::Event;
 

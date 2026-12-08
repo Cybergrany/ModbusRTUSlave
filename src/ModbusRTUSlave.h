@@ -3,6 +3,9 @@
 #ifndef ModbusRTUSlave_h
 #define ModbusRTUSlave_h
 
+// Application headers can require this framed RX and applied-coil callback contract.
+#define MBUS_RTU_SLAVE_LEAF_PROFILE_API_VERSION 1
+
 // #define MODBUS_USE_CRC_TABLE_256
 
 #ifndef MODBUS_RTU_SLAVE_BUF_SIZE
