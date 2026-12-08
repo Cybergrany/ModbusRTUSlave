@@ -53,6 +53,14 @@ env -u MBUS_RTU_SLAVE_STRICT_PERFORMANCE \
   PLATFORMIO_CORE_DIR="$pio_core_dir" \
   pio test -e native_modbus_tests
 
+# Verify the optional framed transport with real protocol dispatch and ordered
+# local commit notifications, including recovery around a damaged frame.
+"$host_cxx" "${common_host_flags[@]}" \
+  '-DMBUS_RTU_SLAVE_LEAF_PROFILE_HEADER="FramedLeafTestProfile.h"' \
+  src/ModbusRTUSlave.cpp test/oracles/FramedLeaf.cpp \
+  -o "$temporary_dir/framed_leaf"
+"$temporary_dir/framed_leaf"
+
 "$host_cxx" -std=c++11 -O2 -Wall -Wextra -Werror -pedantic-errors \
   -I src -I test/support \
   test/oracles/ModbusRTUIngressJournalOracle.cpp \

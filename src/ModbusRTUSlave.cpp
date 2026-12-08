@@ -2,6 +2,12 @@
 // See THIRD_PARTY_NOTICES.md and LICENSES/CMB27-ModbusRTUSlave-MIT.txt.
 #include "ModbusRTUSlave.h"
 #include <string.h>
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+#include MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+#if defined(MBUS_RTU_SLAVE_BRIDGE_MODE) || defined(MBUS_RTU_SLAVE_PURGE_RX_AFTER_TX)
+#error "The framed leaf owns receive boundaries and requires a standalone slave"
+#endif
+#endif
 #ifdef __AVR__
 #include <avr/pgmspace.h>
 #endif
@@ -221,6 +227,21 @@ void ModbusRTUSlave::copyAndResetBridgeUpstreamTxDiag(BridgeUpstreamTxDiagSnapsh
 }
 #endif
 
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+// These native PDUs share a reusable RX/TX buffer. Check the actual length
+// before any handler reads request fields or commits an output.
+static bool nativeRequestLengthValid(const uint8_t* frame, uint8_t length) {
+  switch (frame[1]) {
+    case 1: case 2: case 3: case 4: case 5: case 6:
+      return length == 8;
+    case 15: case 16:
+      return length >= 9 && length == 9U + frame[6];
+    default:
+      return true; // FC69 validates its inner length separately.
+  }
+}
+#endif
+
 // returns false if malformed length for inner FC
 static inline bool fc69_len_ok(const uint8_t *b, uint8_t len){
   /// b[0]=0x00 addr, b[1]=0x45, b[2]=TID, b[3]=IFC, b[4..]=inner PDU, CRC is last 2 bytes
@@ -410,6 +431,14 @@ void ModbusRTUSlave::poll() {
 #endif
   // if (!_serial->available()) return;
   if (!_readRequest()) return;
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+  if (!nativeRequestLengthValid(_buf, _rxLen)) {
+#ifdef MBUS_RTU_SLAVE_EVENT_CALLBACKS
+    noteEvent(kEventMalformedFrame);
+#endif
+    return;
+  }
+#endif
 
   const bool br = (_buf[0] == 0);   // broadcast on RTU/ASCII
   const uint8_t fc = _buf[1];
@@ -528,6 +557,9 @@ void ModbusRTUSlave::poll() {
           }
           bridgeNotifyWriteApplied(address, 1, true, isLocal);
 #endif
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+          ModbusRTUSlaveLeaf::coilsApplied(address, 1);
+#endif
           return;
         }
         case 6: { // Write Single Register
@@ -613,6 +645,9 @@ void ModbusRTUSlave::poll() {
             return;
           }
           bridgeNotifyWriteApplied(start, quantity, true, isLocal);
+#endif
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+          ModbusRTUSlaveLeaf::coilsApplied(start, quantity);
 #endif
           return;
         }
@@ -883,6 +918,9 @@ void ModbusRTUSlave::_processWriteSingleCoil() {
     }
     bridgeNotifyWriteApplied(address, 1, true, isLocal);
 #endif
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+    ModbusRTUSlaveLeaf::coilsApplied(address, 1);
+#endif
 #if MBUS_RTU_SLAVE_BRIDGE_TX_DIAGNOSTICS_ENABLED
     bridgeUpstreamTxDiagNoteAccepted(5U, 1U);
 #endif
@@ -978,6 +1016,9 @@ void ModbusRTUSlave::_processWriteMultipleCoils() {
     }
     bridgeNotifyWriteApplied(startAddress, quantity, true, isLocal);
 #endif
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+    ModbusRTUSlaveLeaf::coilsApplied(startAddress, quantity);
+#endif
 #if MBUS_RTU_SLAVE_BRIDGE_TX_DIAGNOSTICS_ENABLED
     bridgeUpstreamTxDiagNoteAccepted(15U, quantity);
 #endif
@@ -1035,6 +1076,39 @@ void ModbusRTUSlave::_processWriteMultipleHoldingRegisters() {
 }
 
 bool ModbusRTUSlave::_readRequest() {
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+  // Leave following frames queued. The backend reports End before consuming a
+  // new start, and orders UART error markers alongside the affected bytes.
+  using ModbusRTUSlaveLeaf::Event;
+  constexpr uint16_t maxRequest = sizeof(_buf) < UINT8_MAX ? sizeof(_buf) : UINT8_MAX;
+  for (uint16_t remaining = maxRequest + 1U; ; --remaining) {
+    if (remaining == 0) return false; // bound work even under continuous input
+    uint8_t value;
+    const Event event = ModbusRTUSlaveLeaf::next(_rxInFrame, value);
+    if (event == Event::Idle) return false;
+    if (event == Event::End) break;
+    if (event == Event::Corrupt) {
+      _rxNumBytes = 0;
+      _rxInFrame = false;
+#ifdef MBUS_RTU_SLAVE_EVENT_CALLBACKS
+      noteEvent(kEventMalformedFrame);
+#endif
+      continue;
+    }
+    if (event == Event::Start) {
+      _rxNumBytes = 0;
+      _rxInFrame = true;
+    }
+    if (!_rxInFrame) continue;
+    if (_rxNumBytes < maxRequest) _buf[_rxNumBytes] = value;
+    if (_rxNumBytes <= maxRequest) ++_rxNumBytes;
+  }
+  if (!_rxInFrame || _rxNumBytes > maxRequest) {
+    _rxNumBytes = 0;
+    _rxInFrame = false;
+    return false;
+  }
+#else
   // TODO(rx-framing): Stream exposes queued bytes, not their physical arrival times.
   // If poll() is delayed until two legal RTU frames are buffered, their real T3.5
   // gap is lost here; this drain concatenates them and the single CRC check below
@@ -1066,6 +1140,8 @@ bool ModbusRTUSlave::_readRequest() {
   // frame ends on ≥ t3.5 idle
   const uint32_t now = micros();
   if ((uint32_t)(now - _rxLastByteUs) < _frameTimeout) return false;
+
+#endif
 
   // finalize
   _rxInFrame = false;
@@ -1223,6 +1299,11 @@ void ModbusRTUSlave::_exceptionResponse(uint8_t code) {
 
 void ModbusRTUSlave::_clearRxBuffer() {
   while (_serial->available()) _serial->read();
+#ifdef MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER
+  _rxInFrame = false;
+  _rxNumBytes = 0;
+  ModbusRTUSlaveLeaf::begin(_id);
+#endif
 }
 
 

@@ -194,3 +194,28 @@ The source retains a detailed TODO beside `_readRequest()`. A fix must preserve
 the trailing frame, characterize two buffered valid ADUs including targeted
 broadcast followed by unicast, and be validated with physical UART timing.
 Ignoring the CRC statistic alone would not fix the parser.
+
+## Framed leaf transport
+
+A single-port leaf can define `MBUS_RTU_SLAVE_LEAF_PROFILE_HEADER` to a
+quoted application header. It supplies the following foreground interface in
+namespace `ModbusRTUSlaveLeaf`:
+
+```cpp
+enum class Event : uint8_t { Idle, Start, Byte, Corrupt, End };
+void begin(uint8_t unitId);
+Event next(bool inFrame, uint8_t& value);
+void coilsApplied(uint16_t first, uint16_t count);
+```
+
+`begin()` initializes the receiver after UART setup. `Start` carries the
+validated first byte of a new frame and `Byte` carries its continuation.
+Return `End` before consuming a following start when the reader has an open
+frame. Return `Idle` when more data or gap time is needed. An ordered
+`Corrupt` event abandons just the affected frame. Its remainder must stay
+suppressed until the next physical frame boundary.
+
+`coilsApplied()` runs once after a successful local coil write, including
+ordinary and targeted broadcasts. The callback can inspect the complete
+applied range. Keep it bounded so the foreground can send the response
+promptly. The bridge and purge-after-TX modes have separate receive ownership.
